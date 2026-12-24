@@ -63,7 +63,7 @@ impl TextDiffView {
 
             if buffer_range.is_empty() {
                 let full_range = Point::new(0, 0)..max_point;
-                return Some((source_buffer, full_range));
+                return Some((source_buffer, full_range, false));
             }
 
             let expanded_start = Point::new(buffer_range.start.row, 0);
@@ -73,10 +73,20 @@ impl TextDiffView {
             } else {
                 buffer_range.end
             };
-            Some((source_buffer, expanded_start..expanded_end))
+            // Expanding to the start of the next line adds a newline that the
+            // user did not select, unless the selection is on the last line.
+            let expansion_added_newline =
+                expanded_end.column == 0 && expanded_end != buffer_range.end;
+            Some((
+                source_buffer,
+                expanded_start..expanded_end,
+                expansion_added_newline,
+            ))
         });
 
-        let Some((source_buffer, expanded_selection_range)) = selection_data else {
+        let Some((source_buffer, expanded_selection_range, expansion_added_newline)) =
+            selection_data
+        else {
             log::warn!("There should always be at least one selection in Zed. This is a bug.");
             return None;
         };
@@ -105,8 +115,8 @@ impl TextDiffView {
         let source_buffer_snapshot = source_buffer.read(cx).snapshot();
         let mut clipboard_text = diff_data.clipboard_text.clone();
 
-        if !clipboard_text.ends_with("\n") {
-            clipboard_text.push_str("\n");
+        if expansion_added_newline && !clipboard_text.ends_with('\n') {
+            clipboard_text.push('\n');
         }
 
         let workspace = workspace.weak_handle();
@@ -672,6 +682,57 @@ mod tests {
             ),
             "Clipboard ↔ text.txt @ L1:1-3",
             &format!("Clipboard ↔ {} @ L1:1-3", path!("test/text.txt")),
+            cx,
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn test_diffing_clipboard_against_buffer_without_trailing_newline(
+        cx: &mut TestAppContext,
+    ) {
+        base_test(
+            path!("/test"),
+            path!("/test/text.txt"),
+            "one\ntwo",
+            "one\ntwoˇ",
+            "ˇone\ntwo",
+            "Clipboard ↔ text.txt @ L1:1-L2:4",
+            &format!("Clipboard ↔ {} @ L1:1-L2:4", path!("test/text.txt")),
+            cx,
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn test_diffing_clipboard_without_trailing_newline_against_buffer_with_one(
+        cx: &mut TestAppContext,
+    ) {
+        base_test(
+            path!("/test"),
+            path!("/test/text.txt"),
+            "one\ntwo",
+            "one\ntwo\nˇ",
+            "  ˇone\n- two\n+ two\n",
+            "Clipboard ↔ text.txt @ L1:1-L3:1",
+            &format!("Clipboard ↔ {} @ L1:1-L3:1", path!("test/text.txt")),
+            cx,
+        )
+        .await;
+    }
+
+    #[gpui::test]
+    async fn test_diffing_clipboard_against_last_line_without_trailing_newline(
+        cx: &mut TestAppContext,
+    ) {
+        base_test(
+            path!("/test"),
+            path!("/test/text.txt"),
+            "two",
+            "one\n«twoˇ»",
+            "ˇtwo",
+            "Clipboard ↔ text.txt @ L2:1-4",
+            &format!("Clipboard ↔ {} @ L2:1-4", path!("test/text.txt")),
             cx,
         )
         .await;
